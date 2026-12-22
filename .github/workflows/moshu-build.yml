@@ -1,0 +1,75 @@
+name: MOSHU Docker Build
+
+on:
+  push:
+    branches:
+      - feature/branding-header
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build MOSHU Linux AMD64
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Set build version
+        run: |
+          echo "v1.0.0-rc.52" > VERSION
+          echo "IMAGE=moshu/new-api:rc52-${GITHUB_SHA:0:12}" >> "$GITHUB_ENV"
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            --platform linux/amd64 \
+            --build-arg TARGETOS=linux \
+            --build-arg TARGETARCH=amd64 \
+            -t "$IMAGE" .
+
+      - name: Smoke test
+        run: |
+          docker run -d \
+            --name moshu-smoke \
+            -p 127.0.0.1:3000:3000 \
+            "$IMAGE"
+
+          trap 'docker rm -f moshu-smoke >/dev/null 2>&1 || true' EXIT
+
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:3000/api/status \
+              -o /tmp/moshu-status.json; then
+              if python3 -c 'import json; assert json.load(open("/tmp/moshu-status.json"))["success"] is True'; then
+                echo "Smoke test passed"
+                exit 0
+              fi
+            fi
+            sleep 2
+          done
+
+          docker logs moshu-smoke
+          exit 1
+
+      - name: Export Docker image
+        run: |
+          mkdir -p artifacts
+          docker save "$IMAGE" | gzip -1 > artifacts/moshu-new-api.tar.gz
+          cd artifacts
+          sha256sum moshu-new-api.tar.gz > SHA256SUMS
+          printf '%s\n' "$IMAGE" > IMAGE.txt
+          printf '%s\n' "$GITHUB_SHA" > COMMIT.txt
+
+      - name: Upload Docker artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: moshu-new-api-amd64
+          path: artifacts/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
