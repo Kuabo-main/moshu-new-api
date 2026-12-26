@@ -122,6 +122,28 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/user/2fa/stats":                          accessTokenScopeRule("user:read"),
 	"DELETE /api/user/:id/2fa":                         accessTokenScopeRule("user:write"),
 
+	// Partner applications and review data require a dashboard session.
+	"GET /api/partners/me/commissions":                             accessTokenSessionRule,
+	"GET /api/partners/me/commission-summary":                      accessTokenSessionRule,
+	"GET /api/partners/me/settlements":                             accessTokenSessionRule,
+	"POST /api/partners/me/settlements":                            accessTokenSessionRule,
+	"GET /api/partners/admin/commissions":                          accessTokenSessionRule,
+	"GET /api/partners/admin/commission-summary":                   accessTokenSessionRule,
+	"GET /api/partners/admin/settlements":                          accessTokenSessionRule,
+	"GET /api/partners/admin/finance-events":                       accessTokenSessionRule,
+	"POST /api/partners/admin/:partner_id/commissions":             accessTokenSessionRule,
+	"POST /api/partners/admin/:partner_id/commissions/:id/:action": accessTokenSessionRule,
+	"POST /api/partners/admin/:partner_id/settlements/:id/:action": accessTokenSessionRule,
+	"GET /api/partners/me/customers":                               accessTokenSessionRule,
+	"GET /api/partners/me/stats":                                   accessTokenSessionRule,
+	"GET /api/partners/admin/customers":                            accessTokenSessionRule,
+	"GET /api/partners/admin/stats":                                accessTokenSessionRule,
+	"POST /api/partners/apply":                                     accessTokenSessionRule,
+	"GET /api/partners/me":                                         accessTokenSessionRule,
+	"GET /api/partners/me/link":                                    accessTokenSessionRule,
+	"GET /api/partners":                                            accessTokenSessionRule,
+	"PUT /api/partners/:id/:action":                                accessTokenSessionRule,
+
 	// router/api-router.go: /api/subscription
 	"GET /api/subscription/plans":                                    accessTokenScopeRule("wallet:read"),
 	"GET /api/subscription/self":                                     accessTokenScopeRule("wallet:read"),

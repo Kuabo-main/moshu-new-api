@@ -1125,7 +1125,7 @@ func TestOAuthBindIgnoresLegacyGitHubUsernames(t *testing.T) {
 }
 
 func TestOAuthRegistrationPersistsInviter(t *testing.T) {
-	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.Log{})
+	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.Log{}, &model.MoshuPartner{}, &model.MoshuPartnerCustomer{})
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldMain, oldLog := common.MainDatabaseType(), common.LogDatabaseType()
 	oldRedis, oldRegister := common.RedisEnabled, common.RegisterEnabled
@@ -1142,6 +1142,9 @@ func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 	})
 	inviter := model.User{Username: "inviter", AffCode: "valid-aff", Status: common.UserStatusEnabled}
 	require.NoError(t, db.Create(&inviter).Error)
+	approved := common.GetTimestamp()
+	partner := model.MoshuPartner{UserID: inviter.Id, Kind: "individual", Status: model.PartnerActive, ReviewedAt: &approved}
+	require.NoError(t, db.Create(&partner).Error)
 	for _, tc := range []struct {
 		name, code string
 		want       int
@@ -1163,6 +1166,14 @@ func TestOAuthRegistrationPersistsInviter(t *testing.T) {
 			assert.Equal(t, created.Id, existing.Id)
 			require.NoError(t, db.First(&stored, created.Id).Error)
 			assert.Equal(t, tc.want, stored.InviterId, "login must not reassign the inviter")
+			var customers []model.MoshuPartnerCustomer
+			require.NoError(t, db.Where("customer_id = ?", created.Id).Find(&customers).Error)
+			if tc.want == 0 {
+				assert.Empty(t, customers)
+			} else {
+				require.Len(t, customers, 1)
+				assert.Equal(t, partner.ID, customers[0].PartnerID)
+			}
 		})
 	}
 }

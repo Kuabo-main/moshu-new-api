@@ -94,6 +94,15 @@ function sidebarFor(admin?: object, user?: object, canConfigure = true) {
   return result
 }
 
+it('hides the partner center when the personal section is disabled', () => {
+  const { result } = sidebarFor({ personal: { enabled: false } })
+  expect(
+    result.current
+      .flatMap((group) => group.items)
+      .some((item) => item.title === 'Partner center')
+  ).toBe(false)
+})
+
 describe('security sidebar visibility', () => {
   it('old configurations show Security & Access immediately after Profile and keep API Keys', () => {
     const { result } = sidebarFor(
@@ -104,7 +113,7 @@ describe('security sidebar visibility', () => {
       result.current
         .find((group) => group.id === 'personal')
         ?.items.map((item) => item.title)
-    ).toEqual(['Wallet', 'Profile', 'Security & Access'])
+    ).toEqual(['Wallet', 'Partner center', 'Profile', 'Security & Access'])
     expect(
       result.current
         .flatMap((group) => group.items)

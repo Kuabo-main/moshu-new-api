@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   Activity,
+  Megaphone,
   Box,
   ClipboardList,
   CreditCard,
@@ -118,6 +119,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Wallet,
           },
           {
+            title: t('Partner center'),
+            url: '/partner',
+            icon: Megaphone,
+          },
+          {
             title: t('Profile'),
             url: '/profile',
             icon: User,
@@ -133,6 +139,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         id: 'admin',
         title: t('Admin'),
         items: [
+          {
+            title: t('Referral channel management'),
+            url: '/partner-admin',
+            icon: Megaphone,
+            requiredRole: ROLE.ADMIN,
+          },
           {
             title: t('Channels'),
             url: '/channels',

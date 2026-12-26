@@ -541,11 +541,15 @@ func GetSelfUserById(id int) (*User, error) {
 }
 
 func GetUserIdByAffCode(affCode string) (int, error) {
+	return userIDByAffCode(DB, affCode)
+}
+
+func userIDByAffCode(tx *gorm.DB, affCode string) (int, error) {
 	if affCode == "" {
 		return 0, errors.New("affiliate code is empty")
 	}
 	var user User
-	err := DB.Select("id").First(&user, "aff_code = ?", affCode).Error
+	err := tx.Select("id").First(&user, "aff_code = ?", affCode).Error
 	return user.Id, err
 }
 
@@ -672,24 +676,31 @@ func ensureEmailAvailableWithTx(tx *gorm.DB, email string, excludeUserID int) er
 	return nil
 }
 
+// RegisterWithInviteTx resolves only a public invitation code, never a client-supplied user ID.
+// Unrecognized codes retain ordinary signup behavior. Database failures abort registration.
+func (user *User) RegisterWithInviteTx(tx *gorm.DB, code string) error {
+	var inviterID int
+	if code != "" {
+		id, err := userIDByAffCode(tx, code)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		inviterID = id
+	}
+	return user.InsertWithTx(tx, inviterID)
+}
+
+func (user *User) RegisterWithInvite(code string) error {
+	if err := DB.Transaction(func(tx *gorm.DB) error { return user.RegisterWithInviteTx(tx, code) }); err != nil {
+		return err
+	}
+	user.finishInsert(user.InviterId)
+	return nil
+}
+
 func (user *User) Insert(inviterId int) error {
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		return withNormalizedEmailLock(tx, user.Email, func(tx *gorm.DB) error {
-			if err := user.prepareForInsert(tx); err != nil {
-				return err
-			}
-			user.Quota = common.QuotaForNewUser
-			user.AffCode = common.GetRandomString(4)
-
-			// 初始化用户设置，包括默认的边栏配置
-			if user.Setting == "" {
-				defaultSetting := dto.UserSetting{}
-				// 这里暂时不设置SidebarModules，因为需要在用户创建后根据角色设置
-				user.SetSetting(defaultSetting)
-			}
-
-			return tx.Create(user).Error
-		})
+		return user.InsertWithTx(tx, inviterId)
 	}); err != nil {
 		return err
 	}
@@ -751,7 +762,14 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			user.SetSetting(defaultSetting)
 		}
 
-		return tx.Create(user).Error
+		user.InviterId = inviterId
+		if err := tx.Create(user).Error; err != nil {
+			return err
+		}
+		if inviterId == 0 {
+			return nil
+		}
+		return recordPartnerCustomer(tx, user.Id, inviterId)
 	})
 }
 
@@ -838,6 +856,7 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		"used_quota",
 		"request_count",
 		"aff_count",
+		"inviter_id",
 		"aff_quota",
 		"aff_history",
 		"auth_version",

@@ -635,3 +635,23 @@ export function formatLocalCurrencyAmount(
 
   return formatCurrencyValue(amount, merged, meta)
 }
+
+// Partner payouts use fixed CNY minor units, independent of dashboard quota exchange settings.
+export function formatCnyFen(value: string | number, locale?: string): string {
+  const digits = String(value)
+  if (!/^-?\d+$/.test(digits)) return '—'
+  const fen = BigInt(digits)
+  const abs = fen < 0n ? -fen : fen
+  const yuan = abs / 100n
+  const fraction = String(abs % 100n).padStart(2, '0')
+  const formatter = new Intl.NumberFormat(locale, {
+    style: 'currency',
+    currency: 'CNY',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })
+  return formatter
+    .formatToParts(fen < 0n ? -yuan || -0 : yuan)
+    .map((part) => (part.type === 'fraction' ? fraction : part.value))
+    .join('')
+}

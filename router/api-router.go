@@ -173,6 +173,29 @@ func SetApiRouter(router *gin.Engine) {
 			}
 		}
 
+		// MOSHU partners
+		partners := apiRouter.Group("/partners", middleware.DisableCache())
+		partners.POST("/apply", middleware.UserAuth(), middleware.UserCriticalRateLimit("partner-apply"), controller.ApplyMoshuPartner)
+		partners.GET("/me", middleware.UserAuth(), controller.GetMoshuPartner)
+		partners.GET("/me/link", middleware.UserAuth(), controller.GetMoshuPartnerLink)
+		partners.GET("/me/customers", middleware.UserAuth(), controller.MyPartnerCustomers)
+		partners.GET("/me/stats", middleware.UserAuth(), controller.MyPartnerStats)
+		partners.GET("/admin/customers", middleware.AdminAuth(), controller.AdminPartnerCustomers)
+		partners.GET("/admin/stats", middleware.AdminAuth(), controller.AdminPartnerStats)
+		partners.GET("/me/commissions", middleware.UserAuth(), controller.PartnerFinanceList("commissions", false))
+		partners.GET("/me/commission-summary", middleware.UserAuth(), controller.PartnerFinanceList("summary", false))
+		partners.GET("/me/settlements", middleware.UserAuth(), controller.PartnerFinanceList("settlements", false))
+		partners.POST("/me/settlements", middleware.UserAuth(), controller.ApplyPartnerSettlement)
+		partners.GET("/admin/commissions", middleware.AdminAuth(), controller.PartnerFinanceList("commissions", true))
+		partners.GET("/admin/commission-summary", middleware.AdminAuth(), controller.PartnerFinanceList("summary", true))
+		partners.GET("/admin/settlements", middleware.AdminAuth(), controller.PartnerFinanceList("settlements", true))
+		partners.GET("/admin/finance-events", middleware.AdminAuth(), controller.PartnerFinanceList("events", true))
+		partners.POST("/admin/:partner_id/commissions", middleware.AdminAuth(), controller.EnterPartnerCommission)
+		partners.POST("/admin/:partner_id/commissions/:id/:action", middleware.AdminAuth(), controller.ManagePartnerCommission)
+		partners.POST("/admin/:partner_id/settlements/:id/:action", middleware.AdminAuth(), controller.ManagePartnerSettlement)
+		partners.GET("", middleware.AdminAuth(), controller.ListMoshuPartners)
+		partners.PUT("/:id/:action", middleware.AdminAuth(), controller.ManageMoshuPartner)
+
 		// Subscription billing (plans, purchase, admin management)
 		subscriptionRoute := apiRouter.Group("/subscription")
 		subscriptionRoute.Use(middleware.UserAuth())
