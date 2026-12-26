@@ -344,6 +344,7 @@ func migrateDB() error {
 		&Token{},
 		&User{},
 		&MoshuPartner{},
+		&PartnerRate{}, &PartnerState{}, &PartnerCashControl{},
 		&MoshuPartnerCustomer{},
 		&MoshuPartnerCommission{},
 		&MoshuPartnerSettlement{},

@@ -573,17 +573,26 @@ func HardDeleteUserById(id int) (int64, error) {
 	return user.HardDelete()
 }
 
-func inviteUser(inviterId int) error {
-	result := DB.Model(&User{}).Where("id = ?", inviterId).Updates(map[string]any{
-		"aff_count":   gorm.Expr("aff_count + ?", 1),
-		"aff_quota":   gorm.Expr("aff_quota + ?", common.QuotaForInviter),
-		"aff_history": gorm.Expr("aff_history + ?", common.QuotaForInviter),
-	})
+func (user *User) creditInviter(inviterID int) error {
+	// Count every qualifying invite, but do not pay a second reward on a partner binding.
+	var bindings int64
+	if err := DB.Model(&MoshuPartnerCustomer{}).Where("customer_id = ?", user.Id).Count(&bindings).Error; err != nil {
+		return err
+	}
+	changes := map[string]any{"aff_count": gorm.Expr("aff_count + ?", 1)}
+	if bindings == 0 {
+		changes["aff_quota"] = gorm.Expr("aff_quota + ?", common.QuotaForInviter)
+		changes["aff_history"] = gorm.Expr("aff_history + ?", common.QuotaForInviter)
+	}
+	result := DB.Model(&User{}).Where("id = ?", inviterID).Updates(changes)
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
+	}
+	if bindings == 0 {
+		RecordLog(inviterID, LogTypeSystem, common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInviter)}))
 	}
 	return nil
 }
@@ -734,9 +743,9 @@ func (user *User) finishInsert(inviterId int) {
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
 		}
 		if common.QuotaForInviter > 0 {
-			//_ = IncreaseUserQuota(inviterId, common.QuotaForInviter)
-			RecordLog(inviterId, LogTypeSystem, common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInviter)}))
-			_ = inviteUser(inviterId)
+			if err := user.creditInviter(inviterId); err != nil {
+				common.SysLog(common.LogText("Failed to process invitation reward for user %d", user.Id))
+			}
 		}
 	}
 }
@@ -798,8 +807,9 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 			RecordLog(user.Id, LogTypeSystem, common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInvitee)}))
 		}
 		if common.QuotaForInviter > 0 {
-			RecordLog(inviterId, LogTypeSystem, common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(common.QuotaForInviter)}))
-			_ = inviteUser(inviterId)
+			if err := user.creditInviter(inviterId); err != nil {
+				common.SysLog(common.LogText("Failed to process invitation reward for user %d", user.Id))
+			}
 		}
 	}
 }

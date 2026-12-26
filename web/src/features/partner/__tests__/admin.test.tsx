@@ -36,6 +36,7 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AdminPanel, PartnerAdmin } from '../Admin'
+import { statementWindows } from '../statement'
 
 const lang = createInstance()
 beforeEach(async () => {
@@ -83,6 +84,8 @@ const summary = {
 }
 
 const account = {
+  rates: [{ id: 1, bps: 1250, effective_at: 3 }],
+  states: [{ id: 1, status: 'active', effective_at: 2 }],
   id: 5,
   user_id: 22,
   kind: 'individual',
@@ -105,6 +108,7 @@ function admin(data: Record<string, unknown> = {}) {
   useAuthStore.getState().auth.setUser({ id: 7, username: 'manager', role: 10 })
   return mount(<AdminPanel actor={7} />, {
     '/api/partners': directory,
+    'admin/cash': { enabled: true },
     'admin/stats': { totals: activity },
     'admin/commission-summary': summary,
     ...data,
@@ -180,6 +184,9 @@ it('requires verified refunds and sends only net fen and attribution facts', asy
   fireEvent.change(screen.getByPlaceholderText('0.00'), {
     target: { value: '2.01' },
   })
+  fireEvent.change(screen.getByLabelText('Statement reference'), {
+    target: { value: 's-1' },
+  })
   fireEvent.change(screen.getByLabelText('Calculation basis'), {
     target: { value: 'invoice' },
   })
@@ -193,6 +200,8 @@ it('requires verified refunds and sends only net fen and attribution facts', asy
       period: '2025-01',
       currency: 'CNY',
       verified_net_fen: 201,
+      statement_id: 'S-1',
+      intervals: [{ from: 1735660800, through: 1738339199, net_fen: 201 }],
       refunds_verified: true,
       basis: 'invoice',
     })
@@ -453,4 +462,69 @@ it('keeps the accounting month when narrowing the settlement scope', async () =>
       })
     )
   )
+})
+
+it('keeps history readable with cash off and confirms enabling it', async () => {
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  admin({
+    'admin/cash': { enabled: false },
+    'admin/settlements': {
+      total: 1,
+      items: [{ ...record, status: 'approved', applied_at: 1 }],
+    },
+  })
+  fireEvent.click(
+    await screen.findByRole('tab', { name: 'Settlement history' })
+  )
+  await screen.findByText('#51')
+  expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull()
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'Enable Cash commissions and settlements',
+    })
+  )
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }))
+  await waitFor(() =>
+    expect(put).toHaveBeenCalledWith('/api/partners/admin/cash', {
+      enabled: true,
+    })
+  )
+})
+
+it('excludes pre-rate and suspended usage and keeps the earlier month rate', () => {
+  const start = 1735660800
+  const accountWithHistory = {
+    ...account,
+    kind: 'individual' as const,
+    status: 'active' as const,
+    rates: [
+      { id: 1, bps: 123, effective_at: start + 100 },
+      { id: 2, bps: 0, effective_at: 1738339200 },
+    ],
+    states: [
+      { id: 1, status: 'active', effective_at: start },
+      { id: 2, status: 'disabled', effective_at: start + 200 },
+      { id: 3, status: 'active', effective_at: start + 300 },
+    ],
+  }
+  expect(
+    statementWindows(accountWithHistory, start + 50, '2025-01', start + 500)
+  ).toEqual([
+    { from: start + 100, through: start + 199 },
+    { from: start + 300, through: start + 500 },
+  ])
+  expect(
+    statementWindows(
+      { ...accountWithHistory, rates: undefined },
+      start,
+      '2025-01',
+      start + 500
+    )
+  ).toEqual([])
+  expect(
+    statementWindows(accountWithHistory, start, '2025-02', 1738340000)
+  ).toEqual([])
 })

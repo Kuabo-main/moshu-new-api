@@ -61,6 +61,7 @@ export function CommissionOverview({
   const amount = Number(totals.requestable)
   const allowed =
     !!period &&
+    summary.data.cash_enabled &&
     !disabled &&
     currency === 'CNY' &&
     unit === 'fen' &&
@@ -98,7 +99,7 @@ export function CommissionOverview({
           'Confirmed commissions include available, reserved, held and paid entries.'
         )}
       </p>
-      {period && !disabled && (
+      {period && !disabled && summary.data.cash_enabled && (
         <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4'>
           <div>
             <p className='font-semibold'>

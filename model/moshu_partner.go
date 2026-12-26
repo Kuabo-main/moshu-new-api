@@ -22,15 +22,17 @@ var (
 )
 
 type MoshuPartner struct {
-	ID            int    `json:"id" gorm:"primaryKey"`
-	UserID        int    `json:"user_id" gorm:"not null;uniqueIndex"`
-	Kind          string `json:"kind" gorm:"size:16;not null"`
-	Status        string `json:"status" gorm:"size:16;not null;default:pending"`
-	CommissionBPS int    `json:"commission_bps" gorm:"column:commission_bps;not null;default:0"`
-	ReviewerID    *int   `json:"reviewer_id,omitempty"`
-	ReviewedAt    *int64 `json:"reviewed_at,omitempty"`
-	CreatedAt     int64  `json:"created_at"`
-	UpdatedAt     int64  `json:"updated_at"`
+	Rates         []PartnerRate  `gorm:"-" json:"rates,omitempty"`
+	States        []PartnerState `gorm:"-" json:"states,omitempty"`
+	ID            int            `json:"id" gorm:"primaryKey"`
+	UserID        int            `json:"user_id" gorm:"not null;uniqueIndex"`
+	Kind          string         `json:"kind" gorm:"size:16;not null"`
+	Status        string         `json:"status" gorm:"size:16;not null;default:pending"`
+	CommissionBPS int            `json:"commission_bps" gorm:"column:commission_bps;not null;default:0"`
+	ReviewerID    *int           `json:"reviewer_id,omitempty"`
+	ReviewedAt    *int64         `json:"reviewed_at,omitempty"`
+	CreatedAt     int64          `json:"created_at"`
+	UpdatedAt     int64          `json:"updated_at"`
 }
 
 func ApplyMoshuPartner(userID int, kind string) error {
@@ -65,7 +67,14 @@ func MoshuPartnerForUser(userID int) (*MoshuPartner, error) {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
-	return &p, err
+	if err != nil {
+		return nil, err
+	}
+	items := []MoshuPartner{p}
+	if err := partnerRateView(items); err != nil {
+		return nil, err
+	}
+	return &items[0], nil
 }
 
 func MoshuPartnerReferral(userID int) (string, int, error) {
@@ -87,6 +96,9 @@ func ListMoshuPartners(page *common.PageInfo) error {
 	if err := DB.Order("id DESC").Limit(page.GetPageSize()).Offset(page.GetStartIdx()).Find(&items).Error; err != nil {
 		return err
 	}
+	if err := partnerRateView(items); err != nil {
+		return err
+	}
 	page.SetTotal(int(total))
 	page.SetItems(items)
 	return nil
@@ -102,6 +114,11 @@ func ManageMoshuPartner(actorID, id int, action string, bps *int) error {
 		if actor.Status != common.UserStatusEnabled || actor.Role < common.RoleAdminUser {
 			return ErrPartnerForbidden
 		}
+		if action == "commission" {
+			if err := requirePartnerCash(tx); err != nil {
+				return err
+			}
+		}
 		var p MoshuPartner
 		if err := lockForUpdate(tx).Where("id = ?", id).Take(&p).Error; err != nil {
 			return err
@@ -110,6 +127,7 @@ func ManageMoshuPartner(actorID, id int, action string, bps *int) error {
 			return ErrPartnerForbidden
 		}
 		changes := map[string]any{}
+		now := time.Now().In(financeZone)
 		switch action {
 		case "approve", "reject":
 			if p.Status != PartnerPending {
@@ -120,7 +138,7 @@ func ManageMoshuPartner(actorID, id int, action string, bps *int) error {
 				changes["status"] = PartnerRejected
 			}
 			changes["reviewer_id"] = actorID
-			changes["reviewed_at"] = time.Now().Unix()
+			changes["reviewed_at"] = now.Unix()
 		case "enable":
 			if p.Status != PartnerDisabled {
 				return ErrPartnerConflict
@@ -138,12 +156,37 @@ func ManageMoshuPartner(actorID, id int, action string, bps *int) error {
 			if p.Status != PartnerActive {
 				return ErrPartnerConflict
 			}
-			if p.CommissionBPS == *bps {
-				return nil
+			var last PartnerRate
+			err := tx.Where("partner_id = ?", id).Order("effective_at DESC").Take(&last).Error
+			effective := now.Unix()
+			if err == nil {
+				if last.EffectiveAt > effective || last.BPS == *bps {
+					return ErrPartnerConflict
+				}
+				effective = time.Date(now.Year(), now.Month()+1, 1, 0, 0, 0, 0, financeZone).Unix()
+			} else if errors.Is(err, gorm.ErrRecordNotFound) {
+				// Existing accounts without a timeline start here, never at their historical approval.
+				var count int64
+				if err := tx.Model(&PartnerState{}).Where("partner_id = ?", id).Count(&count).Error; err != nil {
+					return err
+				}
+				if count == 0 {
+					if err := tx.Create(&PartnerState{PartnerID: id, Status: p.Status, EffectiveAt: effective, ActorID: actorID}).Error; err != nil {
+						return err
+					}
+				}
+				if err := tx.Model(&p).Update("commission_bps", *bps).Error; err != nil {
+					return err
+				}
+			} else {
+				return err
 			}
-			changes["commission_bps"] = *bps
+			return tx.Create(&PartnerRate{PartnerID: id, EffectiveAt: effective, BPS: *bps, ActorID: actorID}).Error
 		default:
 			return ErrPartnerInvalid
+		}
+		if err := tx.Create(&PartnerState{PartnerID: id, EffectiveAt: now.Unix(), Status: changes["status"].(string), ActorID: actorID}).Error; err != nil {
+			return err
 		}
 		result := tx.Model(&p).Where("status = ?", p.Status).Updates(changes)
 		if result.Error != nil {

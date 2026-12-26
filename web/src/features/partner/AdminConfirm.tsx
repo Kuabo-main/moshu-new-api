@@ -34,6 +34,7 @@ import {
 } from '@/lib/server-error-message'
 
 import type { Account, Customer, Entry, Payout } from './api'
+import { statementTime, statementWindows } from './statement'
 
 export type Task = { partner: Account; title: string } & (
   | {
@@ -78,14 +79,26 @@ export function AdminConfirm({
   const { partner: p } = task
   const base = '/api/partners'
   let path = `${base}/admin/${p.id}`
-  let body: Record<string, string | number | boolean> = {}
+  let body: Record<string, unknown> = {}
   let valid = true
   const rate = task.type === 'account' && task.action === 'commission'
   const pay = task.type === 'settlements' && task.action === 'pay'
   const reason =
     task.type === 'create' ||
     (task.type === 'commissions' && task.action === 'reverse')
-  const n = minorUnits(value)
+  const [reference, setReference] = useState('')
+  const [amounts, setAmounts] = useState<Record<number, string>>({})
+  const [asOf] = useState(() => Math.floor(Date.now() / 1000))
+  const windows =
+    task.type === 'create'
+      ? statementWindows(p, task.row.bound_at, period, asOf)
+      : []
+  const intervals = windows
+    .map((w) => ({ ...w, net_fen: minorUnits(amounts[w.from] ?? '') }))
+    .filter((s) => s.net_fen !== 0)
+  const n = rate
+    ? minorUnits(value)
+    : intervals.reduce((sum, s) => sum + s.net_fen, 0)
   const current = monthAt(Date.now() / 1000)
   const first = task.type === 'create' ? monthAt(task.row.bound_at) : ''
   let desc = `${t('Partner ID')} #${p.id} · ${t('User ID')} #${p.user_id}`
@@ -93,7 +106,8 @@ export function AdminConfirm({
     path = `${base}/${p.id}/${task.action}`
     if (rate) {
       body = { commission_bps: n }
-      valid = n >= 0 && n <= 10000 && n !== p.commission_bps
+      valid =
+        n >= 0 && n <= 10000 && (!p.rates?.length || n !== p.commission_bps)
       desc += ` · ${p.commission_bps} bps`
     }
   } else if (task.type === 'create') {
@@ -101,12 +115,16 @@ export function AdminConfirm({
     desc += ` · ${t('Customer ID')} #${task.row.customer_id}`
     valid =
       checked &&
+      Number.isSafeInteger(n) &&
+      /^[A-Z0-9][A-Z0-9._/-]{0,63}$/.test(reference.trim().toUpperCase()) &&
       n > 0 &&
       /^\d{4}-(0[1-9]|1[0-2])$/.test(period) &&
       period >= first &&
       period <= current
     body = {
       customer_id: task.row.customer_id,
+      statement_id: reference.trim().toUpperCase(),
+      intervals,
       period,
       currency: 'CNY',
       verified_net_fen: n,
@@ -128,7 +146,7 @@ export function AdminConfirm({
       body = { voucher: code }
     }
   }
-  if (reason && !basis.trim()) valid = false
+  if (reason && !/[\p{L}\p{N}]/u.test(basis)) valid = false
   const write = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -174,29 +192,74 @@ export function AdminConfirm({
               min={first}
               max={current}
               value={period}
-              onChange={(e) => setPeriod(e.target.value)}
+              onChange={(e) => {
+                setPeriod(e.target.value)
+                setAmounts({})
+                setChecked(false)
+              }}
             />
           </label>
         )}
-        {(rate || task.type === 'create') && (
-          <label className='block'>
-            {rate
-              ? `${t('Commission rate')} % (0–100)`
-              : `${t('Verified net usage')} (CNY)`}
-            <Input
-              inputMode='decimal'
-              maxLength={18}
-              value={value}
-              placeholder='0.00'
-              aria-invalid={
-                !!value && (!Number.isFinite(n) || (rate ? n > 10000 : n === 0))
-              }
-              onChange={(e) => setValue(e.target.value)}
-            />
-            {Number.isFinite(n) && (
-              <strong>{rate ? `${n} bps` : formatCnyFen(n, locale)}</strong>
+        {rate && (
+          <>
+            <p>
+              {t(
+                'The first rate starts now. Changes take effect next month at 00:00 UTC+8.'
+              )}
+            </p>
+            <label className='block'>
+              {t('Commission rate')} % (0–100)
+              <Input
+                inputMode='decimal'
+                maxLength={6}
+                value={value}
+                placeholder='0.00'
+                aria-invalid={!!value && !valid}
+                onChange={(e) => setValue(e.target.value)}
+              />
+              {Number.isFinite(n) && <strong>{n} bps</strong>}
+            </label>
+          </>
+        )}
+        {task.type === 'create' && (
+          <>
+            <label className='block'>
+              {t('Statement reference')}
+              <Input
+                maxLength={64}
+                value={reference}
+                onChange={(e) => setReference(e.target.value)}
+                placeholder='A–Z 0–9 . _ / -'
+              />
+            </label>
+            <p>
+              {t(
+                'Enter verified net usage for each eligible interval only. Enter 0 for no usage.'
+              )}
+            </p>
+            {period && !windows.length && (
+              <p role='alert'>{t('No eligible interval or verified rate')}</p>
             )}
-          </label>
+            {windows.map((w) => (
+              <label className='block' key={w.from}>
+                {statementTime(w.from)} – {statementTime(w.through)} UTC+8
+                <Input
+                  inputMode='decimal'
+                  placeholder='0.00'
+                  maxLength={18}
+                  value={amounts[w.from] ?? ''}
+                  onChange={(e) => {
+                    setAmounts({ ...amounts, [w.from]: e.target.value })
+                    setChecked(false)
+                  }}
+                />
+              </label>
+            ))}
+            <strong>
+              {t('Verified net usage')} ·{' '}
+              {Number.isSafeInteger(n) ? formatCnyFen(n, locale) : '—'}
+            </strong>
+          </>
         )}
         {reason && (
           <label className='block'>

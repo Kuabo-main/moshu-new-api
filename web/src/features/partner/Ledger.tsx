@@ -29,8 +29,10 @@ import type { OpenTask } from './AdminConfirm'
 import { usePartner, type Account, type Entry, type Payout } from './api'
 import { CommissionOverview } from './Finance'
 import { Feedback, Records, StateBadge } from './Shared'
+import { statementTime } from './statement'
 
 type Props = {
+  enabled: boolean
   accounts: Map<number, Account>
   actor: number
   open: OpenTask
@@ -83,6 +85,7 @@ function History({
   open,
   period,
   partner_id,
+  enabled,
 }: Props & { kind: 'commissions' | 'settlements'; period: string }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -100,6 +103,7 @@ function History({
   function actions(row: Entry | Payout) {
     const partner = accounts.get(row.partner_id)
     if (
+      !enabled ||
       !partner ||
       partner.user_id === actor ||
       !['active', 'disabled'].includes(partner.status)
@@ -257,7 +261,27 @@ function History({
                 <p>
                   {r.refunds_verified ? t('Refunds verified') : t('Unverified')}
                 </p>
+                <p>
+                  {t('Statement reference')} ·{' '}
+                  {r.statement_id || t('Unverified')}
+                </p>
                 <p>{r.basis}</p>
+                {r.intervals && (
+                  <div>
+                    {(
+                      JSON.parse(r.intervals) as {
+                        from: number
+                        through: number
+                        net_fen: number
+                      }[]
+                    ).map((s) => (
+                      <p key={s.from}>
+                        {statementTime(s.from)} – {statementTime(s.through)}{' '}
+                        UTC+8 · {formatCnyFen(s.net_fen, locale)}
+                      </p>
+                    ))}
+                  </div>
+                )}
                 {r.settlement_id && (
                   <p>
                     {t('Settlement history')} #{r.settlement_id}

@@ -127,6 +127,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/partners/me/commission-summary":                      accessTokenSessionRule,
 	"GET /api/partners/me/settlements":                             accessTokenSessionRule,
 	"POST /api/partners/me/settlements":                            accessTokenSessionRule,
+	"GET /api/partners/admin/cash":                                 accessTokenSessionRule,
+	"PUT /api/partners/admin/cash":                                 accessTokenSessionRule,
 	"GET /api/partners/admin/commissions":                          accessTokenSessionRule,
 	"GET /api/partners/admin/commission-summary":                   accessTokenSessionRule,
 	"GET /api/partners/admin/settlements":                          accessTokenSessionRule,

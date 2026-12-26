@@ -180,6 +180,8 @@ func SetApiRouter(router *gin.Engine) {
 		partners.GET("/me/link", middleware.UserAuth(), controller.GetMoshuPartnerLink)
 		partners.GET("/me/customers", middleware.UserAuth(), controller.MyPartnerCustomers)
 		partners.GET("/me/stats", middleware.UserAuth(), controller.MyPartnerStats)
+		partners.GET("/admin/cash", middleware.AdminAuth(), controller.PartnerCashSwitch)
+		partners.PUT("/admin/cash", middleware.AdminAuth(), controller.PartnerCashSwitch)
 		partners.GET("/admin/customers", middleware.AdminAuth(), controller.AdminPartnerCustomers)
 		partners.GET("/admin/stats", middleware.AdminAuth(), controller.AdminPartnerStats)
 		partners.GET("/me/commissions", middleware.UserAuth(), controller.PartnerFinanceList("commissions", false))

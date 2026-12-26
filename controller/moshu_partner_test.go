@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -48,7 +49,7 @@ func TestMoshuPartnerLifecycle(t *testing.T) {
 		{Id: 3, Username: "reviewer", Role: common.RoleAdminUser, AffCode: "other"},
 	}
 	require.NoError(t, db.Create(&users).Error)
-	require.NoError(t, db.AutoMigrate(&model.MoshuPartner{}))
+	require.NoError(t, db.AutoMigrate(&model.MoshuPartner{}, &model.PartnerState{}, &model.PartnerRate{}, &model.PartnerCashControl{}, &model.MoshuPartnerFinanceEvent{}))
 	engine := gin.New()
 	engine.GET("/anonymous/me", middleware.UserAuth(), GetMoshuPartner)
 	engine.GET("/anonymous/list", middleware.AdminAuth(), ListMoshuPartners)
@@ -98,12 +99,15 @@ func TestMoshuPartnerLifecycle(t *testing.T) {
 	call(2, "/1/enable", "{}", 409)
 	call(2, "/1/approve", "{}", 200)
 	call(2, "/1/reject", "{}", 409)
+	call(2, "/1/commission", `{"commission_bps":123}`, 403)
+	require.ErrorIs(t, model.SetPartnerCash(1, true), model.ErrPartnerForbidden)
+	require.NoError(t, model.SetPartnerCash(2, true))
 	call(2, "/1/commission", `{"commission_bps":10001}`, 400)
 	call(2, "/1/commission", `{"commission_bps":-1}`, 400)
 	call(2, "/1/commission", `{"commission_bps":0.5}`, 400)
 	call(2, "/1/commission", `{"commission_bps":null}`, 400)
 	call(2, "/1/commission", `{"commission_bps":123}`, 200)
-	require.NoError(t, db.AutoMigrate(&model.MoshuPartner{}))
+	require.NoError(t, db.AutoMigrate(&model.MoshuPartner{}, &model.PartnerState{}, &model.PartnerRate{}, &model.PartnerCashControl{}, &model.MoshuPartnerFinanceEvent{}))
 	p, err := model.MoshuPartnerForUser(1)
 	require.NoError(t, err)
 	require.NotNil(t, p)
@@ -120,7 +124,13 @@ func TestMoshuPartnerLifecycle(t *testing.T) {
 	call(2, "/1/enable", "{}", 200)
 	call(2, "/1/commission", `{"commission_bps":0}`, 200)
 	self := call(1, "/me", "", 200)
-	assert.Contains(t, self, `"commission_bps":0`)
+	assert.Contains(t, self, `"commission_bps":123`)
+	var history []model.PartnerRate
+	require.NoError(t, db.Order("effective_at").Find(&history).Error)
+	require.Len(t, history, 2)
+	first := time.Unix(history[0].EffectiveAt, 0).In(partnerZone)
+	assert.Equal(t, time.Date(first.Year(), first.Month()+1, 1, 0, 0, 0, 0, partnerZone).Unix(), history[1].EffectiveAt)
+	call(2, "/1/commission", `{"commission_bps":111}`, 409)
 	assert.NotContains(t, self, "reviewer_id")
 	call(2, "/apply", `{"kind":"enterprise"}`, 200)
 	second, err := model.MoshuPartnerForUser(2)
@@ -143,7 +153,7 @@ func TestMoshuPartnerAttributionAndReports(t *testing.T) {
 	oldDB, oldLog := model.DB, model.LOG_DB
 	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
 	t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLog; common.SetDatabaseTypes(oldMainType, oldLogType) })
-	db, mainType := openTaskDialectDatabase(t, &model.User{}, &model.TopUp{}, &model.MoshuPartner{})
+	db, mainType := openTaskDialectDatabase(t, &model.User{}, &model.TopUp{}, &model.MoshuPartner{}, &model.PartnerState{}, &model.PartnerRate{})
 	logs, logType := openTaskDialectDatabase(t, &model.Log{})
 	model.DB, model.LOG_DB = db, logs
 	common.SetDatabaseTypes(mainType, logType)
@@ -316,10 +326,17 @@ func setupPartnerFinance(t *testing.T, db *gorm.DB, dialect common.DatabaseType)
 		{UserID: 6, Kind: "enterprise", CommissionBPS: 1000, ReviewedAt: &approved, Status: model.PartnerActive},
 	}).Error)
 	require.NoError(t, db.Create(&model.MoshuPartnerCustomer{PartnerID: 1, CustomerID: 4, BoundAt: approved + 60}).Error)
+	require.NoError(t, db.Create(&[]model.PartnerRate{
+		{PartnerID: 1, BPS: 1250, EffectiveAt: approved + 120},
+		{PartnerID: 1, BPS: 2000, EffectiveAt: time.Date(2024, 2, 1, 0, 0, 0, 0, partnerZone).Unix()},
+		{PartnerID: 1, BPS: 10000, EffectiveAt: time.Date(2024, 3, 1, 0, 0, 0, 0, partnerZone).Unix()},
+	}).Error)
+	require.NoError(t, db.Create(&[]model.PartnerState{{PartnerID: 1, Status: "active", EffectiveAt: approved}, {PartnerID: 1, Status: "disabled", EffectiveAt: approved + 200}, {PartnerID: 1, Status: "active", EffectiveAt: approved + 400}}).Error)
+	require.NoError(t, model.SetPartnerCash(2, true))
 }
 
 func TestMoshuPartnerFinance(t *testing.T) {
-	tables := []any{&model.User{}, &model.MoshuPartner{}, &model.MoshuPartnerCustomer{}, &model.MoshuPartnerCommission{}, &model.MoshuPartnerSettlement{}, &model.MoshuPartnerFinanceEvent{}}
+	tables := []any{&model.User{}, &model.MoshuPartner{}, &model.PartnerRate{}, &model.PartnerState{}, &model.PartnerCashControl{}, &model.MoshuPartnerCustomer{}, &model.MoshuPartnerCommission{}, &model.MoshuPartnerSettlement{}, &model.MoshuPartnerFinanceEvent{}}
 	db, dialect := openTaskDialectDatabase(t, tables...)
 	setupPartnerFinance(t, db, dialect)
 	ctx := t.Context()
@@ -357,7 +374,7 @@ func TestMoshuPartnerFinance(t *testing.T) {
 		return w.Body.String()
 	}
 	const enter = "/admin/1/commissions"
-	const in = `{"customer_id":4,"period":"2024-01","currency":"CNY","verified_net_fen":10004,"refunds_verified":true,"basis":"private-proof"}`
+	const in = `{"customer_id":4,"period":"2024-01","currency":"CNY","verified_net_fen":10004,"refunds_verified":true,"statement_id":"QA-01","intervals":[{"from":1704124800,"through":1704124801,"net_fen":10004}],"basis":"private-proof"}`
 	const apply = `{"period":"2024-01","currency":"CNY","amount_fen":1251}`
 	call(4, enter, in, 403)
 	call(1, enter, in, 403)
@@ -369,6 +386,13 @@ func TestMoshuPartnerFinance(t *testing.T) {
 	call(2, enter, strings.Replace(in, ":4,", ":5,", 1), 404)
 	call(2, "/admin/2/commissions", in, 404)
 	call(2, enter, strings.Replace(in, "10004", "10004,\"commission_bps\":9999", 1), 400)
+	call(2, enter, strings.Replace(in, "QA-01", "", 1), 400)
+	call(2, enter, strings.Replace(in, "private-proof", "---", 1), 400)
+	call(2, enter, strings.ReplaceAll(in, "170412480", "170403840"), 400)
+	call(2, enter, strings.ReplaceAll(in, "170412480", "170403849"), 400)
+	call(2, enter, strings.ReplaceAll(in, "170412480", "170403870"), 400)
+	call(2, enter, strings.Replace(in, "1704124800", "1704038550", 1), 400)
+	call(2, enter, strings.Replace(in, "10004", "10005", 1), 400)
 	assert.Contains(t, call(2, enter, in, 200), `"amount_fen":1251`)
 	call(2, enter, in, 409)
 	call(2, enter+"/1/approve", "{}", 403)
@@ -399,6 +423,11 @@ func TestMoshuPartnerFinance(t *testing.T) {
 	assert.Contains(t, call(1, "/summary", "", 200), `"available":"1251"`)
 	call(1, "/apply", apply, 403)
 	require.NoError(t, model.ManageMoshuPartner(2, 1, "enable", nil))
+	require.NoError(t, model.SetPartnerCash(2, false))
+	call(1, "/apply", apply, 403)
+	call(2, enter, in, 403)
+	call(1, "/summary", "", 200)
+	require.NoError(t, model.SetPartnerCash(2, true))
 	call(1, "/apply", apply, 200)
 	call(1, "/apply", apply, 409)
 	const settle = "/admin/1/settlements/"
@@ -410,6 +439,9 @@ func TestMoshuPartnerFinance(t *testing.T) {
 	call(1, "/apply", apply, 200)
 	call(2, settle+"2/approve", "{}", 200)
 	call(2, settle+"2/pay", `{"voucher":""}`, 400)
+	require.NoError(t, model.SetPartnerCash(2, false))
+	call(3, settle+"2/pay", proof, 403)
+	require.NoError(t, model.SetPartnerCash(2, true))
 	call(3, settle+"2/pay", proof, 200)
 	call(3, settle+"2/pay", proof, 409)
 	call(1, "/apply", apply, 409)
@@ -421,7 +453,7 @@ func TestMoshuPartnerFinance(t *testing.T) {
 	call(2, enter+"/2/approve", "{}", 403)
 	call(3, enter+"/2/approve", "{}", 200)
 	assert.Contains(t, call(1, "/summary", "", 200), `"available":"-1251"`)
-	call(2, enter, strings.Replace(in, "2024-01", "2024-02", 1), 200)
+	call(2, enter, strings.ReplaceAll(strings.Replace(in, "2024-01", "2024-02", 1), "170412480", "170680320"), 200)
 	call(3, enter+"/3/approve", "{}", 200)
 	assert.Contains(t, call(1, "/summary?period=2024-02", "", 200), `"requestable":"750"`)
 	_, err := model.ApplyPartnerSettlement(ctx, 1, "2024-02", "CNY", 2001)
@@ -440,8 +472,8 @@ func TestMoshuPartnerFinance(t *testing.T) {
 	assert.Equal(t, "paid", original.Status)
 	assert.True(t, original.RefundsVerified)
 	fullRate := 10000
-	require.NoError(t, model.ManageMoshuPartner(2, 1, "commission", &fullRate))
-	high := model.PartnerCommissionInput{CustomerID: 4, Period: "2024-03", Currency: "CNY", VerifiedNetFen: 9007199254740991, RefundsVerified: true, Basis: "limit"}
+	require.ErrorIs(t, model.ManageMoshuPartner(2, 1, "commission", &fullRate), model.ErrPartnerConflict)
+	high := model.PartnerCommissionInput{CustomerID: 4, Period: "2024-03", Currency: "CNY", VerifiedNetFen: 9007199254740991, RefundsVerified: true, Basis: "limit", StatementID: "QA-03", Intervals: []model.PartnerUsageInterval{{From: 1709308800, Through: 1709308801, NetFen: 9007199254740991}}}
 	large, err := model.EnterPartnerCommission(ctx, 2, 1, high)
 	require.NoError(t, err)
 	assert.Equal(t, high.VerifiedNetFen, large.AmountFen)
@@ -457,10 +489,10 @@ func TestMoshuPartnerConcurrentSettlement(t *testing.T) {
 	require.NoError(t, err)
 	conn.SetMaxOpenConns(2)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.MoshuPartner{}, &model.MoshuPartnerCustomer{}, &model.MoshuPartnerCommission{}, &model.MoshuPartnerSettlement{}, &model.MoshuPartnerFinanceEvent{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.MoshuPartner{}, &model.PartnerRate{}, &model.PartnerState{}, &model.PartnerCashControl{}, &model.MoshuPartnerCustomer{}, &model.MoshuPartnerCommission{}, &model.MoshuPartnerSettlement{}, &model.MoshuPartnerFinanceEvent{}))
 	setupPartnerFinance(t, db, common.DatabaseTypeSQLite)
 	ctx := t.Context()
-	in := model.PartnerCommissionInput{CustomerID: 4, Period: "2024-01", Currency: "CNY", VerifiedNetFen: 800, RefundsVerified: true, Basis: "verified"}
+	in := model.PartnerCommissionInput{CustomerID: 4, Period: "2024-01", Currency: "CNY", VerifiedNetFen: 800, RefundsVerified: true, Basis: "verified", StatementID: "QA-04", Intervals: []model.PartnerUsageInterval{{From: 1704124800, Through: 1704124801, NetFen: 800}}}
 	c, err := model.EnterPartnerCommission(ctx, 2, 1, in)
 	require.NoError(t, err)
 	require.NoError(t, model.ReviewPartnerCommission(ctx, 3, 1, c.ID, "approve"))
@@ -498,4 +530,67 @@ func TestMoshuPartnerConcurrentSettlement(t *testing.T) {
 	var n int64
 	require.NoError(t, db.Model(&model.MoshuPartnerCommission{}).Where("status = ?", "pending").Count(&n).Error)
 	assert.Zero(t, n)
+}
+
+func TestMoshuPartnerRewards(t *testing.T) {
+	prevRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = prevRedis })
+	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.MoshuPartner{}, &model.MoshuPartnerCustomer{}, &model.Log{})
+	oldDB, oldLog := model.DB, model.LOG_DB
+	mainType, logType := common.MainDatabaseType(), common.LogDatabaseType()
+	settings := operation_setting.GetPaymentSetting()
+	prev := *settings
+	a, b, c := common.QuotaForInviter, common.QuotaForInvitee, common.QuotaForNewUser
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLog
+		common.SetDatabaseTypes(mainType, logType)
+		*settings = prev
+		common.QuotaForInviter, common.QuotaForInvitee, common.QuotaForNewUser = a, b, c
+	})
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(dialect, dialect)
+	settings.ComplianceConfirmed = true
+	settings.ComplianceTermsVersion = operation_setting.CurrentComplianceTermsVersion
+	common.QuotaForInviter, common.QuotaForInvitee, common.QuotaForNewUser = 100, 20, 0
+	require.NoError(t, db.Create(&[]model.User{{Username: "agent", AffCode: "agent", AffQuota: 42, AffHistoryQuota: 50}, {Username: "normal", AffCode: "normal"}}).Error)
+	at := int64(1)
+	require.NoError(t, db.Create(&model.MoshuPartner{UserID: 1, Kind: "individual", Status: "active", ReviewedAt: &at}).Error)
+	for _, code := range []string{"agent", "normal"} {
+		child := model.User{Username: "new" + code}
+		require.NoError(t, child.RegisterWithInvite(code))
+		var after model.User
+		require.NoError(t, db.First(&after, child.Id).Error)
+		assert.Equal(t, 20, after.Quota)
+	}
+	var users []model.User
+	require.NoError(t, db.Order("id").Find(&users).Error)
+	assert.Equal(t, 1, users[0].AffCount)
+	assert.Equal(t, 1, users[1].AffCount)
+	assert.Equal(t, 42, users[0].AffQuota)
+	assert.Equal(t, 50, users[0].AffHistoryQuota)
+	assert.Equal(t, 100, users[1].AffQuota)
+}
+
+func TestMoshuPartnerPolicy(t *testing.T) {
+	db, dialect := openTaskDialectDatabase(t, &model.User{}, &model.MoshuPartner{}, &model.PartnerRate{}, &model.PartnerState{}, &model.PartnerCashControl{}, &model.MoshuPartnerCustomer{}, &model.MoshuPartnerCommission{}, &model.MoshuPartnerSettlement{}, &model.MoshuPartnerFinanceEvent{})
+	setupPartnerFinance(t, db, dialect)
+	ctx := t.Context()
+	in := model.PartnerCommissionInput{CustomerID: 4, Period: "2024-01", Currency: "CNY", StatementID: "S-1", Basis: "verified", RefundsVerified: true, VerifiedNetFen: 800, Intervals: []model.PartnerUsageInterval{{From: 1704038550, Through: 1704038599, NetFen: 300}, {From: 1704038800, Through: 1704039000, NetFen: 500}}}
+	entry, err := model.EnterPartnerCommission(ctx, 2, 1, in)
+	require.NoError(t, err)
+	assert.EqualValues(t, 100, entry.AmountFen)
+	require.NoError(t, model.SetPartnerCash(2, false))
+	require.ErrorIs(t, model.ReviewPartnerCommission(ctx, 3, 1, entry.ID, "approve"), model.ErrPartnerForbidden)
+	require.NoError(t, model.SetPartnerCash(3, true))
+	require.NoError(t, db.Model(&entry).Update("basis", " ").Error)
+	require.ErrorIs(t, model.ReviewPartnerCommission(ctx, 3, 1, entry.ID, "approve"), model.ErrPartnerInvalid)
+	require.NoError(t, db.Model(&entry).Update("basis", "proof").Error)
+	require.NoError(t, model.ReviewPartnerCommission(ctx, 3, 1, entry.ID, "approve"))
+	require.NoError(t, db.Where("partner_id = ? AND bps = ?", 1, 1250).Delete(&model.PartnerRate{}).Error)
+	_, err = model.ApplyPartnerSettlement(ctx, 1, in.Period, "CNY", 100)
+	require.ErrorIs(t, err, model.ErrPartnerInvalid)
+	var events []model.MoshuPartnerFinanceEvent
+	require.NoError(t, db.Where("action IN ?", []string{"cash.enable", "cash.disable"}).Find(&events).Error)
+	assert.Len(t, events, 3)
 }

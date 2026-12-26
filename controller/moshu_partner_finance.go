@@ -54,7 +54,7 @@ func EnterPartnerCommission(c *gin.Context) {
 		return
 	}
 	var in model.PartnerCommissionInput
-	if !financeBody(c, map[string]any{"period": &in.Period, "currency": &in.Currency, "customer_id": &in.CustomerID, "verified_net_fen": &in.VerifiedNetFen, "refunds_verified": &in.RefundsVerified, "basis": &in.Basis}) {
+	if !financeBody(c, map[string]any{"period": &in.Period, "currency": &in.Currency, "customer_id": &in.CustomerID, "verified_net_fen": &in.VerifiedNetFen, "refunds_verified": &in.RefundsVerified, "statement_id": &in.StatementID, "intervals": &in.Intervals, "basis": &in.Basis}) {
 		return
 	}
 	entry, err := model.EnterPartnerCommission(c.Request.Context(), c.GetInt("id"), partnerID, in)
@@ -172,7 +172,12 @@ func PartnerFinanceList(kind string, admin bool) gin.HandlerFunc {
 				partnerError(c, err)
 				return
 			}
-			common.ApiSuccess(c, gin.H{"currency": "CNY", "unit": "fen", "totals": totals})
+			enabled, err := model.PartnerCashEnabled(model.DB.WithContext(c.Request.Context()))
+			if err != nil {
+				partnerError(c, err)
+				return
+			}
+			common.ApiSuccess(c, gin.H{"cash_enabled": enabled, "currency": "CNY", "unit": "fen", "totals": totals})
 			return
 		}
 		page, err := partnerPage(c)
@@ -186,4 +191,33 @@ func PartnerFinanceList(kind string, admin bool) gin.HandlerFunc {
 		}
 		common.ApiSuccess(c, page)
 	}
+}
+
+func PartnerCashSwitch(c *gin.Context) {
+	if c.GetInt("role") < common.RoleAdminUser || c.GetInt("id") <= 0 {
+		partnerError(c, model.ErrPartnerForbidden)
+		return
+	}
+	if c.Request.Method == "PUT" {
+		var enabled *bool
+		if !financeBody(c, map[string]any{"enabled": &enabled}) {
+			return
+		}
+		if enabled == nil {
+			partnerError(c, model.ErrPartnerInvalid)
+			return
+		}
+		if err := model.SetPartnerCash(c.GetInt("id"), *enabled); err != nil {
+			partnerError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"enabled": *enabled})
+		return
+	}
+	enabled, err := model.PartnerCashEnabled(model.DB.WithContext(c.Request.Context()))
+	if err != nil {
+		partnerError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"enabled": enabled})
 }

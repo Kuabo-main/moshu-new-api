@@ -71,6 +71,7 @@ function mount(content: React.ReactNode, values: Record<string, unknown>) {
   return get
 }
 const summary = {
+  cash_enabled: true,
   currency: 'CNY',
   unit: 'fen',
   totals: {

@@ -32,11 +32,13 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AdminConfirm, type Task, type OpenTask } from './AdminConfirm'
-import type { Account, Page } from './api'
+import { usePartner, type Account, type Page } from './api'
+import { CashControl } from './CashControl'
 import { Customers } from './Customers'
 import { CommissionOverview } from './Finance'
 import { Ledger, Audit } from './Ledger'
 import { Feedback, Records, StateBadge } from './Shared'
+import { statementTime } from './statement'
 
 export function PartnerAdmin() {
   const { t } = useTranslation()
@@ -58,6 +60,8 @@ export function PartnerAdmin() {
 
 export function AdminPanel({ actor }: { actor: number }) {
   const { t } = useTranslation()
+  const cash = usePartner('admin/cash')
+  const enabled = cash.data?.enabled === true && !cash.error
   const [task, open] = useState<Task>()
   const [filter, setFilter] = useState('')
   const [commissionMonth, setCommissionMonth] = useState('')
@@ -94,13 +98,18 @@ export function AdminPanel({ actor }: { actor: number }) {
     (/^[1-9]\d*$/.test(filter) &&
       Number.isSafeInteger(partner_id) &&
       accounts.has(Number(filter)))
-  const props = { actor, accounts, open, ...scope }
+  const props = { actor, accounts, open, enabled, ...scope }
   return (
     <Tabs
       className='mx-auto w-full max-w-7xl min-w-0 gap-5'
       value={tab}
       onValueChange={(v) => setTab(String(v))}
     >
+      {cash.data && !cash.error ? (
+        <CashControl key={String(enabled)} enabled={enabled} />
+      ) : (
+        <Feedback query={cash} />
+      )}
       <TabsList
         variant='line'
         className='max-w-full justify-start overflow-x-auto'
@@ -132,6 +141,7 @@ export function AdminPanel({ actor }: { actor: number }) {
       )}
       <TabsContent value='accounts'>
         <Directory
+          enabled={enabled}
           accounts={accounts}
           actor={actor}
           open={open}
@@ -156,7 +166,8 @@ export function AdminPanel({ actor }: { actor: number }) {
                   !partner ||
                   partner.user_id === actor ||
                   partner.status !== 'active' ||
-                  !partner.commission_bps ||
+                  !enabled ||
+                  !partner.rates?.some((rate) => rate.bps > 0) ||
                   !partner.reviewed_at ||
                   partner.reviewed_at > row.bound_at ||
                   row.bound_at > Date.now() / 1000
@@ -202,17 +213,23 @@ export function AdminPanel({ actor }: { actor: number }) {
           </TabsContent>
         </div>
       )}
-      {task && <AdminConfirm task={task} close={() => open(undefined)} />}
+      {task &&
+        (enabled ||
+          (task.type === 'account' && task.action !== 'commission')) && (
+          <AdminConfirm task={task} close={() => open(undefined)} />
+        )}
     </Tabs>
   )
 }
 function Directory({
+  enabled,
   accounts,
   actor,
   open,
   select,
 }: {
   accounts: Map<number, Account>
+  enabled: boolean
   actor: number
   open: OpenTask
   select: (id: number) => void
@@ -234,7 +251,7 @@ function Directory({
   }
   const options: Record<Account['status'], (keyof typeof labels)[]> = {
     pending: ['approve', 'reject'],
-    active: ['commission', 'disable'],
+    active: enabled ? ['commission', 'disable'] : ['disable'],
     disabled: ['enable'],
     rejected: [],
   }
@@ -286,7 +303,32 @@ function Directory({
           {
             id: 'rate',
             header: t('Commission rate'),
-            cell: (r) => <>{formatNumber(r.commission_bps / 100, locale)}%</>,
+            cell: (r) => (
+              <>
+                <strong>
+                  {r.rates?.length
+                    ? `${formatNumber(r.commission_bps / 100, locale)}%`
+                    : t('Unverified')}
+                </strong>
+                <details>
+                  <summary className='cursor-pointer'>
+                    {t('Effective history')} · UTC+8
+                  </summary>
+                  {r.rates?.map((rate) => (
+                    <p key={rate.id}>
+                      {statementTime(rate.effective_at)} ·{' '}
+                      {formatNumber(rate.bps / 100, locale)}%
+                    </p>
+                  ))}
+                  {r.states?.map((s) => (
+                    <p key={s.id}>
+                      {statementTime(s.effective_at)} ·{' '}
+                      <StateBadge status={s.status} />
+                    </p>
+                  ))}
+                </details>
+              </>
+            ),
           },
           {
             id: 'actions',

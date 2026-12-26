@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -22,6 +23,8 @@ var financeZone = time.FixedZone("UTC+08:00", 8*3600)
 var partnerVoucher = regexp.MustCompile(`^[A-Z0-9][A-Z0-9._/-]{0,63}$`)
 
 type MoshuPartnerCommission struct {
+	StatementID     string `json:"statement_id,omitempty" gorm:"column:statement_id;size:64"`
+	Intervals       string `json:"intervals,omitempty" gorm:"type:text"`
 	ID              int    `json:"id" gorm:"primaryKey"`
 	PartnerID       int    `json:"partner_id" gorm:"not null;index:idx_commission_period,priority:1"`
 	CustomerID      int    `json:"customer_id" gorm:"not null;index"`
@@ -72,12 +75,14 @@ type MoshuPartnerFinanceEvent struct {
 }
 
 type PartnerCommissionInput struct {
-	CustomerID      int    `json:"customer_id"`
-	Period          string `json:"period"`
-	Currency        string `json:"currency"`
-	VerifiedNetFen  int64  `json:"verified_net_fen"`
-	RefundsVerified bool   `json:"refunds_verified"`
-	Basis           string `json:"basis"`
+	StatementID     string                 `json:"statement_id"`
+	Intervals       []PartnerUsageInterval `json:"intervals"`
+	CustomerID      int                    `json:"customer_id"`
+	Period          string                 `json:"period"`
+	Currency        string                 `json:"currency"`
+	VerifiedNetFen  int64                  `json:"verified_net_fen"`
+	RefundsVerified bool                   `json:"refunds_verified"`
+	Basis           string                 `json:"basis"`
 }
 
 type partnerLedger struct {
@@ -98,6 +103,9 @@ func partnerFinanceTx(ctx context.Context, actor, partnerID int, admin bool, fn 
 		}
 		if user.Status != common.UserStatusEnabled || (admin && user.Role < common.RoleAdminUser) {
 			return ErrPartnerForbidden
+		}
+		if err := requirePartnerCash(tx); err != nil {
+			return err
 		}
 		q := lockForUpdate(tx)
 		if admin {
@@ -132,7 +140,7 @@ func financeUpdate(result *gorm.DB) error {
 
 func (l partnerLedger) enter(c *MoshuPartnerCommission, key string) error {
 	c.Basis = strings.TrimSpace(c.Basis)
-	if c.Basis == "" || utf8.RuneCountInString(c.Basis) > 1000 {
+	if !hasPartnerEvidence(c.Basis) || utf8.RuneCountInString(c.Basis) > 1000 {
 		return ErrPartnerInvalid
 	}
 	var count int64
@@ -171,7 +179,15 @@ func EnterPartnerCommission(ctx context.Context, actor, partnerID int, in Partne
 		if link.BoundAt < *l.partner.ReviewedAt || link.BoundAt >= start.AddDate(0, 1, 0).Unix() || link.BoundAt > common.GetTimestamp() {
 			return ErrPartnerInvalid
 		}
-		bps := int64(l.partner.CommissionBPS)
+		encoded, err := common.Marshal(in.Intervals)
+		if err != nil {
+			return err
+		}
+		c = MoshuPartnerCommission{PartnerID: partnerID, CustomerID: in.CustomerID, Period: in.Period, Currency: partnerCurrency, VerifiedNetFen: in.VerifiedNetFen, RefundsVerified: in.RefundsVerified, Basis: in.Basis, StatementID: strings.ToUpper(strings.TrimSpace(in.StatementID)), Intervals: string(encoded)}
+		if err := c.verifyStatement(l.tx); err != nil {
+			return err
+		}
+		bps := int64(c.CommissionBPS)
 		if bps < 1 || bps > 10000 {
 			return ErrPartnerInvalid
 		}
@@ -181,7 +197,7 @@ func EnterPartnerCommission(ctx context.Context, actor, partnerID int, in Partne
 		if amount == 0 {
 			return ErrPartnerInvalid
 		}
-		c = MoshuPartnerCommission{PartnerID: partnerID, CustomerID: in.CustomerID, Period: in.Period, Currency: partnerCurrency, VerifiedNetFen: net, RefundsVerified: in.RefundsVerified, CommissionBPS: int(bps), AmountFen: amount, Basis: in.Basis}
+		c.AmountFen = amount
 		return l.enter(&c, fmt.Sprintf("earn/%d/%d/%s", partnerID, in.CustomerID, in.Period))
 	})
 	return c, err
@@ -203,12 +219,15 @@ func ReversePartnerCommission(ctx context.Context, actor, partnerID, id int, bas
 		if c.ReversalOf != nil || (c.Status != "available" && c.Status != "paid") {
 			return ErrPartnerConflict
 		}
+		if err := c.settlementReady(l.tx); err != nil {
+			return err
+		}
 		if c.Status == "available" {
 			if err := financeUpdate(l.tx.Model(&c).Where("status = ?", "available").Update("status", "held")); err != nil {
 				return err
 			}
 		}
-		reversal = MoshuPartnerCommission{PartnerID: partnerID, CustomerID: c.CustomerID, Period: c.Period, Currency: c.Currency, VerifiedNetFen: -c.VerifiedNetFen, RefundsVerified: c.RefundsVerified, CommissionBPS: c.CommissionBPS, AmountFen: -c.AmountFen, Basis: basis, ReversalOf: &c.ID}
+		reversal = MoshuPartnerCommission{PartnerID: partnerID, CustomerID: c.CustomerID, Period: c.Period, Currency: c.Currency, VerifiedNetFen: -c.VerifiedNetFen, RefundsVerified: c.RefundsVerified, CommissionBPS: c.CommissionBPS, AmountFen: -c.AmountFen, Basis: basis, StatementID: c.StatementID, Intervals: c.Intervals, ReversalOf: &c.ID}
 		return l.enter(&reversal, fmt.Sprintf("reverse/%d", id))
 	})
 	return reversal, err
@@ -230,6 +249,14 @@ func ReviewPartnerCommission(ctx context.Context, actor, partnerID, id int, deci
 			return ErrPartnerConflict
 		}
 		approve := decision == "approve"
+		if approve {
+			if c.CreatedBy <= 0 {
+				return ErrPartnerInvalid
+			}
+			if err := c.verifyStatement(l.tx); err != nil {
+				return err
+			}
+		}
 		changes := map[string]any{"reviewer_id": actor, "reviewed_at": common.GetTimestamp(), "status": "available"}
 		if !approve {
 			changes["status"] = "rejected"
@@ -274,12 +301,15 @@ func ReviewPartnerCommission(ctx context.Context, actor, partnerID, id int, deci
 // Include all outstanding paid reversals, regardless of the requested month.
 func settlementEntries(tx *gorm.DB, partnerID int, period string) ([]MoshuPartnerCommission, decimal.Decimal, error) {
 	var entries []MoshuPartnerCommission
-	err := tx.Select("id", "amount_fen").Where("partner_id = ? AND currency = ? AND status = ? AND settlement_id IS NULL", partnerID, partnerCurrency, "available").Where("(period = ? OR amount_fen < 0)", period).Find(&entries).Error
+	err := tx.Where("partner_id = ? AND currency = ? AND status = ? AND settlement_id IS NULL", partnerID, partnerCurrency, "available").Where("(period = ? OR amount_fen < 0)", period).Find(&entries).Error
 	if err != nil {
 		return nil, decimal.Zero, err
 	}
 	sum := decimal.Zero
 	for _, c := range entries {
+		if err := c.settlementReady(tx.Session(&gorm.Session{NewDB: true})); err != nil {
+			return nil, decimal.Zero, err
+		}
 		sum = sum.Add(decimal.NewFromInt(c.AmountFen))
 	}
 	return entries, sum, nil
@@ -392,11 +422,16 @@ func ManagePartnerSettlement(ctx context.Context, actor, partnerID, id int, acti
 			}
 		}
 		var reserved []MoshuPartnerCommission
-		if err := lockForUpdate(l.tx).Select("amount_fen").Where("partner_id = ? AND settlement_id = ? AND status = ? AND currency = ?", partnerID, id, "reserved", s.Currency).Find(&reserved).Error; err != nil {
+		if err := lockForUpdate(l.tx).Where("partner_id = ? AND settlement_id = ? AND status = ? AND currency = ?", partnerID, id, "reserved", s.Currency).Find(&reserved).Error; err != nil {
 			return err
 		}
 		sum := decimal.Zero
 		for _, c := range reserved {
+			if action != "reject" {
+				if err := c.settlementReady(l.tx); err != nil {
+					return err
+				}
+			}
 			sum = sum.Add(decimal.NewFromInt(c.AmountFen))
 		}
 		if s.AmountFen <= 0 || !sum.Equal(decimal.NewFromInt(s.AmountFen)) {
@@ -448,7 +483,7 @@ func (q PartnerFinanceQuery) Page(ctx context.Context, kind string, page *common
 	case "commissions":
 		dest = &[]MoshuPartnerCommission{}
 		if !q.Admin {
-			tx = tx.Omit("basis", "created_by", "reviewer_id")
+			tx = tx.Omit("basis", "statement_id", "intervals", "created_by", "reviewer_id")
 		}
 	case "settlements":
 		dest = &[]MoshuPartnerSettlement{}
@@ -507,8 +542,15 @@ func (q PartnerFinanceQuery) Summary(ctx context.Context) (map[string]decimal.De
 		if err := DB.WithContext(ctx).Model(&MoshuPartner{}).Where("id = ? AND status = ? AND id NOT IN (?)", q.PartnerID, PartnerActive, pending).Count(&active).Error; err != nil {
 			return nil, err
 		}
-		if active > 0 {
+		enabled, err := PartnerCashEnabled(DB.WithContext(ctx))
+		if err != nil {
+			return nil, err
+		}
+		if active > 0 && enabled {
 			_, amount, err := settlementEntries(DB.WithContext(ctx), q.PartnerID, q.Period)
+			if errors.Is(err, ErrPartnerInvalid) || errors.Is(err, ErrPartnerConflict) || errors.Is(err, gorm.ErrRecordNotFound) {
+				return out, nil
+			}
 			if err != nil {
 				return nil, err
 			}

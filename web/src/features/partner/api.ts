@@ -74,6 +74,7 @@ export type Settlement = {
 }
 export type Page<T> = { items: T[]; total: number }
 type Summary = {
+  cash_enabled: boolean
   currency: 'CNY'
   unit: 'fen'
   totals: {
@@ -86,11 +87,15 @@ type Summary = {
   }
 }
 export type Account = Partner & {
+  rates?: { id: number; effective_at: number; bps: number }[]
+  states?: { id: number; effective_at: number; status: string }[]
   id: number
   user_id: number
   reviewer_id?: number
 }
 export type Entry = Commission & {
+  statement_id?: string
+  intervals?: string
   partner_id: number
   created_by: number
   basis: string
@@ -114,6 +119,7 @@ type Audit = {
   created_at: number
 }
 type Endpoints = {
+  'admin/cash': { enabled: boolean }
   'admin/customers': Page<Customer>
   'admin/stats': { totals: Stats }
   'admin/commission-summary': Summary
