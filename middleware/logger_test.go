@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -61,10 +63,28 @@ func TestSetUpLoggerMasksQueryCredentials(t *testing.T) {
 }
 
 func TestAccessAndPanicLogsFollowLogRotation(t *testing.T) {
+	// The process logger owns the final open file. On Windows it must exit
+	// before the parent can remove the temporary log directory.
+	var dir string
+	if runtime.GOOS == "windows" {
+		if os.Getenv("GO_TEST_LOG_ROTATION_CHILD") != "1" {
+			exe, err := os.Executable()
+			require.NoError(t, err)
+			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestAccessAndPanicLogsFollowLogRotation$")
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(cmd.Environ(), "GO_TEST_LOG_ROTATION_CHILD=1")
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+			return
+		}
+		dir = "."
+	} else {
+		dir = t.TempDir()
+	}
 	previousMode, previousWriter, previousErrorWriter := gin.Mode(), gin.DefaultWriter, gin.DefaultErrorWriter
 	previousLogDir := *common.LogDir
 	gin.SetMode(gin.TestMode)
-	*common.LogDir = t.TempDir()
+	*common.LogDir = dir
 	t.Cleanup(func() {
 		gin.SetMode(previousMode)
 		gin.DefaultWriter, gin.DefaultErrorWriter = previousWriter, previousErrorWriter

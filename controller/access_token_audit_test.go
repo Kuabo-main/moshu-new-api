@@ -1080,6 +1080,10 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 					}
 					for range 2 {
 						require.NoError(t, model.InitDB())
+						// Each startup opens its own pool. Close both before TempDir cleanup.
+						pool, err := model.DB.DB()
+						require.NoError(t, err)
+						t.Cleanup(func() { assert.NoError(t, pool.Close()) })
 						require.NoError(t, model.InitLogDB())
 					}
 					if !upgrade {
