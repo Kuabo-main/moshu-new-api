@@ -60,6 +60,8 @@ export function AdminPanel({ actor }: { actor: number }) {
   const { t } = useTranslation()
   const [task, open] = useState<Task>()
   const [filter, setFilter] = useState('')
+  const [commissionMonth, setCommissionMonth] = useState('')
+  const [settlementMonth, setSettlementMonth] = useState('')
   const [tab, setTab] = useState('overview')
   const query = useQuery({
     queryKey: ['partner', actor, 'directory'],
@@ -87,7 +89,11 @@ export function AdminPanel({ actor }: { actor: number }) {
   const accounts = query.data
   const partner_id = filter ? Number(filter) : undefined
   const scope = partner_id ? { partner_id } : {}
-  const valid = !filter || accounts.has(Number(filter))
+  const valid =
+    !filter ||
+    (/^[1-9]\d*$/.test(filter) &&
+      Number.isSafeInteger(partner_id) &&
+      accounts.has(Number(filter)))
   const props = { actor, accounts, open, ...scope }
   return (
     <Tabs
@@ -115,7 +121,8 @@ export function AdminPanel({ actor }: { actor: number }) {
             placeholder={t('All')}
             inputMode='numeric'
             value={filter}
-            onChange={(e) => setFilter(e.target.value.replaceAll(/\D/g, ''))}
+            aria-invalid={!valid}
+            onChange={(e) => setFilter(e.target.value)}
           />
           <Button variant='outline' onClick={() => setFilter('')}>
             {t('Reset')}
@@ -175,10 +182,20 @@ export function AdminPanel({ actor }: { actor: number }) {
             />
           </TabsContent>
           <TabsContent value='commissions'>
-            <Ledger {...props} kind='commissions' />
+            <Ledger
+              {...props}
+              kind='commissions'
+              period={commissionMonth}
+              setPeriod={setCommissionMonth}
+            />
           </TabsContent>
           <TabsContent value='settlements'>
-            <Ledger {...props} kind='settlements' />
+            <Ledger
+              {...props}
+              kind='settlements'
+              period={settlementMonth}
+              setPeriod={setSettlementMonth}
+            />
           </TabsContent>
           <TabsContent value='audit'>
             <Audit {...scope} />

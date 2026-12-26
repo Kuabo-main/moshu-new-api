@@ -38,10 +38,15 @@ type Props = {
 }
 export function Ledger({
   kind,
+  period,
+  setPeriod,
   ...props
-}: Props & { kind: 'commissions' | 'settlements' }) {
+}: Props & {
+  kind: 'commissions' | 'settlements'
+  period: string
+  setPeriod: (period: string) => void
+}) {
   const { t } = useTranslation()
-  const [period, setPeriod] = useState('')
   const valid = !period || /^\d{4}-(0[1-9]|1[0-2])$/.test(period)
   return (
     <div className='min-w-0 space-y-4'>

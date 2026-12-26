@@ -401,3 +401,56 @@ it('blocks commission entry for a disabled partner', async () => {
   await screen.findByText('#99')
   expect(screen.queryByRole('button', { name: 'Enter commission' })).toBeNull()
 })
+
+it('rejects a malformed partner ID instead of querying another partner', async () => {
+  const get = admin()
+  const field = await screen.findByLabelText('Partner ID')
+  fireEvent.change(field, { target: { value: '5a' } })
+  expect(field).toHaveAttribute('aria-invalid', 'true')
+  expect(get).not.toHaveBeenCalledWith(
+    '/api/partners/admin/stats',
+    expect.objectContaining({
+      params: expect.objectContaining({ partner_id: 5 }),
+    })
+  )
+})
+it('keeps the accounting month when narrowing the settlement scope', async () => {
+  const get = admin({
+    'admin/settlements': { items: [{ ...record, applied_at: 1 }], total: 11 },
+  })
+  fireEvent.click(
+    await screen.findByRole('tab', { name: 'Settlement history' })
+  )
+  const month = await screen.findByLabelText('Period')
+  fireEvent.change(month, { target: { value: '2025-02' } })
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Go to next page' })
+  )
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      '/api/partners/admin/settlements',
+      expect.objectContaining({
+        params: expect.objectContaining({ period: '2025-02', p: 2 }),
+      })
+    )
+  )
+  fireEvent.change(screen.getByLabelText('Partner ID'), {
+    target: { value: '5a' },
+  })
+  fireEvent.change(screen.getByLabelText('Partner ID'), {
+    target: { value: '5' },
+  })
+  expect(screen.getByLabelText('Period')).toHaveValue('2025-02')
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      '/api/partners/admin/settlements',
+      expect.objectContaining({
+        params: expect.objectContaining({
+          partner_id: 5,
+          period: '2025-02',
+          p: 1,
+        }),
+      })
+    )
+  )
+})
