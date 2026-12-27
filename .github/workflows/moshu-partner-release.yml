@@ -1,0 +1,236 @@
+name: MOSHU Partner release
+
+on:
+  push:
+    branches: [feature/partner-v1]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  go:
+    name: Go / ${{ matrix.module }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [root, relaykit, tokenkit, pluginkit]
+    env:
+      GOWORK: 'off'
+      MODULE: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: '**/go.sum'
+      - name: Prepare root test fixtures
+        if: matrix.module == 'root'
+        run: |
+          mkdir -p web/dist
+          touch web/dist/index.html
+          exec > >(tee "$RUNNER_TEMP/go-fixtures.log") 2>&1
+          export POSTGRES_PASSWORD MYSQL_ROOT_PASSWORD
+          POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          MYSQL_ROOT_PASSWORD=$(openssl rand -hex 20)
+          docker run -d --name test-pg -p 127.0.0.1:15432:5432 \
+            -e POSTGRES_PASSWORD -e POSTGRES_DB=partner_test postgres:15
+          docker run -d --name test-mysql -p 127.0.0.1:13306:3306 \
+            -e MYSQL_ROOT_PASSWORD -e MYSQL_ROOT_HOST=% -e MYSQL_DATABASE=partner_test mysql:8.4
+          ready() {
+            docker exec test-pg pg_isready -h 127.0.0.1 -U postgres -d partner_test &&
+              docker exec -e MYSQL_PWD="$MYSQL_ROOT_PASSWORD" test-mysql mysql -h127.0.0.1 -uroot partner_test -e 'SELECT 1'
+          }
+          for i in {1..90}; do
+            if ready; then break; fi
+            sleep 2
+          done
+          ready
+          pg="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:15432/partner_test?sslmode=disable"
+          my="root:$MYSQL_ROOT_PASSWORD@tcp(127.0.0.1:13306)/partner_test?charset=utf8mb4&parseTime=true"
+          {
+            echo "TEST_POSTGRES_DSN=$pg"
+            echo "TEST_MYSQL_DSN=$my"
+            echo "AUDIT_POSTGRES_DSN=$pg"
+            echo "AUDIT_MYSQL_DSN=$my"
+          } >> "$GITHUB_ENV"
+      - name: Run all packages without test result caching
+        run: |
+          if [[ "$MODULE" != root ]]; then cd "$MODULE"; fi
+          go test -count=1 -v ./... 2>&1 | sed -u -E 's/(postgres:\/\/postgres:|root:)[a-f0-9]{40}@/\1[redacted]@/g' | tee "$RUNNER_TEMP/go-$MODULE.log"
+      - name: Retain Go logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: go-${{ matrix.module }}-logs
+          path: ${{ runner.temp }}/go-*.log
+          retention-days: 7
+      - name: Remove disposable databases
+        if: always() && matrix.module == 'root'
+        run: docker rm -fv test-pg test-mysql
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.4'
+      - name: Install locked dependencies
+        id: install
+        working-directory: web
+        run: bun install --frozen-lockfile 2>&1 | tee "$RUNNER_TEMP/web-install.log"
+      - name: Typecheck
+        working-directory: web
+        run: bun run typecheck 2>&1 | tee "$RUNNER_TEMP/web-types.log"
+      - name: Run full frontend suite
+        if: "!cancelled() && steps.install.outcome == 'success'"
+        working-directory: web
+        run: bun run test 2>&1 | tee "$RUNNER_TEMP/web-tests.log"
+      - name: Retain frontend logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: frontend-logs
+          path: ${{ runner.temp }}/web-*.log
+          retention-days: 7
+
+  image:
+    needs: [go, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Build and verify target
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = x86_64
+          IMAGE="moshu/new-api:partner-${GITHUB_SHA:0:12}"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          printf 'partner-%s\n' "${GITHUB_SHA:0:12}" > VERSION
+          docker build --platform linux/amd64 --build-arg TARGETOS=linux --build-arg TARGETARCH=amd64 \
+            --progress=plain -t "$IMAGE" . 2>&1 | tee "$RUNNER_TEMP/image-build.log"
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$IMAGE")" = linux/amd64
+      - name: Verify a fresh PostgreSQL 15 installation and partner APIs
+        run: |
+          exec > >(tee "$RUNNER_TEMP/image-smoke.log") 2>&1
+          docker network create partner-ci
+          export POSTGRES_PASSWORD
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          docker run -d --name partner-db --network partner-ci -e POSTGRES_PASSWORD \
+            -e POSTGRES_DB=partner_smoke postgres:15
+          for i in {1..60}; do
+            if docker exec partner-db pg_isready -h 127.0.0.1 -U postgres -d partner_smoke; then break; fi
+            sleep 2
+          done
+          docker exec partner-db pg_isready -h 127.0.0.1 -U postgres -d partner_smoke
+          export SQL_DSN="postgres://postgres:$POSTGRES_PASSWORD@partner-db:5432/partner_smoke?sslmode=disable"
+          export SESSION_SECRET
+          SESSION_SECRET=$(openssl rand -hex 32)
+          docker run -d --name partner-app --network partner-ci --platform linux/amd64 \
+            -e SQL_DSN -e SESSION_SECRET -e GIN_MODE=release -p 127.0.0.1:38762:3000 "$IMAGE"
+          node --input-type=module <<'JS'
+          import { randomBytes } from 'node:crypto'
+          import { setTimeout as delay } from 'node:timers/promises'
+          const base = 'http://127.0.0.1:38762'
+          const password = randomBytes(12).toString('hex') + 'Aa3!'
+          function check(ok, label) {
+            if (!ok) throw new Error(label)
+          }
+          async function api(path, token, body, method = body ? 'POST' : 'GET', expected = 200) {
+            const res = await fetch(base + '/api/' + path, {
+              method, redirect: 'error', signal: AbortSignal.timeout(5000),
+              headers: { Origin: base, 'Content-Type': 'application/json',
+                ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+              body: JSON.stringify(body)
+            })
+            const json = await res.json()
+            check(res.status === expected && json.success === (expected === 200),
+              method + ' ' + path + ' unexpected result, HTTP ' + res.status)
+            console.log(method, path, res.status)
+            return json.data
+          }
+          for (let n = 0; n < 60; n++) {
+            try { await api('status'); break }
+            catch (err) {
+              if (n === 59) throw err
+              await delay(2000)
+            }
+          }
+          const setup = await api('setup')
+          check(setup.status === false && setup.database_type === 'postgres', 'Expected fresh PostgreSQL')
+          await api('setup', null, {username:'ciadmin', password, confirmPassword:password})
+          async function login(username) {
+            const {access_token} = await api('user/login', null, {username, password})
+            check(typeof access_token === 'string' && access_token.length > 0, 'Missing login token')
+            return access_token
+          }
+          const admin = await login('ciadmin')
+          const cash = 'partners/admin/cash'
+          check((await api(cash, admin)).enabled === false, 'Cash must default to off')
+          await api('user/register', null, {username:'affiliate', password})
+          const partner = await login('affiliate')
+          await api(cash, partner, undefined, 'GET', 403)
+          await api('partners/apply', partner, {kind:'individual'})
+          const {items} = await api('partners', admin)
+          check(items.length === 1 && items[0].id > 0, 'Missing partner application')
+          const id = items[0].id
+          await api('partners/' + id + '/approve', admin, {}, 'PUT')
+          await api('partners/' + id + '/commission', admin, {commission_bps:1250}, 'PUT', 403)
+          const {link} = await api('partners/me/link', partner)
+          const aff_code = new URL(link, base).searchParams.get('aff')
+          check(aff_code, 'Missing referral code')
+          await api('user/register', null, {username:'customer', password, aff_code})
+          const customers = await api('partners/me/customers?period=all', partner)
+          check(customers.total === 1 && customers.items[0].partner_id === id, 'Referral binding failed')
+          check((await api(cash, admin)).enabled === false, 'Cash changed during smoke test')
+          JS
+          test "$(docker inspect -f '{{.State.Running}}' partner-app)" = true
+      - name: Remove smoke fixtures
+        if: always()
+        run: |
+          for container in partner-app partner-db; do
+            if docker container inspect "$container" >/dev/null 2>&1; then
+              docker inspect -f '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}}' "$container" >> "$RUNNER_TEMP/image-state.log"
+              docker rm -fv "$container"
+            fi
+          done
+          if docker network inspect partner-ci >/dev/null 2>&1; then docker network rm partner-ci; fi
+      - name: Export verified image
+        run: |
+          mkdir artifacts
+          cd artifacts
+          docker save "$IMAGE" | gzip -1 > moshu-new-api.tar.gz
+          gzip -t moshu-new-api.tar.gz
+          printf '%s\n' "$IMAGE" > IMAGE.txt
+          docker image inspect -f '{{.Id}}' "$IMAGE" > IMAGE-ID.txt
+          printf '%s\n' "$GITHUB_SHA" > COMMIT.txt
+          sha256sum moshu-new-api.tar.gz IMAGE.txt IMAGE-ID.txt COMMIT.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Upload verified release
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: moshu-partner-linux-amd64-${{ github.sha }}
+          path: artifacts/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Retain build and smoke logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: image-logs
+          path: ${{ runner.temp }}/image-*.log
+          retention-days: 7
