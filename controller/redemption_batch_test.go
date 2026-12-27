@@ -6,60 +6,40 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
-	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
 )
 
 func TestDeleteRedemptionBatch(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
-			var driver, logDriver gorm.Dialector
-			dbType := common.DatabaseTypeSQLite
-			switch dialect {
-			case "sqlite":
-				driver = sqlite.Open(":memory:")
-				logDriver = sqlite.Open(":memory:")
-			case "mysql":
-				dsn := os.Getenv("TEST_MYSQL_DSN")
+			var dsn, logDSN string
+			if dialect != "sqlite" {
+				prefix := "TEST_" + strings.ToUpper(dialect)
+				dsn = os.Getenv(prefix + "_DSN")
 				if dsn == "" {
-					t.Skip("TEST_MYSQL_DSN is not configured")
+					t.Skip(prefix + "_DSN is not configured")
 				}
-				driver = mysql.Open(dsn)
-				logDSN := os.Getenv("TEST_MYSQL_LOG_DSN")
+				logDSN = os.Getenv(prefix + "_LOG_DSN")
 				if logDSN == "" {
 					logDSN = dsn
 				}
-				logDriver = mysql.Open(logDSN)
-				dbType = common.DatabaseTypeMySQL
-			case "postgres":
-				dsn := os.Getenv("TEST_POSTGRES_DSN")
-				if dsn == "" {
-					t.Skip("TEST_POSTGRES_DSN is not configured")
-				}
-				driver = postgres.Open(dsn)
-				logDSN := os.Getenv("TEST_POSTGRES_LOG_DSN")
-				if logDSN == "" {
-					logDSN = dsn
-				}
-				logDriver = postgres.Open(logDSN)
-				dbType = common.DatabaseTypePostgreSQL
 			}
-			db, err := gorm.Open(driver, &gorm.Config{})
-			require.NoError(t, err)
+			// Other packages migrate users in the shared test database.
+			// Even when both DSNs match, give each connection its own empty database.
+			dbType := common.DatabaseType(dialect)
+			db, _ := newAuditTestDatabase(t, dialect, dsn)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(1)
-			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 			var version string
 			query := "SELECT version()"
 			if dialect == "sqlite" {
@@ -68,12 +48,10 @@ func TestDeleteRedemptionBatch(t *testing.T) {
 			require.NoError(t, db.Raw(query).Scan(&version).Error)
 			t.Logf("database version: %s", version)
 
-			logDB, err := gorm.Open(logDriver, &gorm.Config{})
-			require.NoError(t, err)
+			logDB, _ := newAuditTestDatabase(t, dialect, logDSN)
 			logSQL, err := logDB.DB()
 			require.NoError(t, err)
 			logSQL.SetMaxOpenConns(1)
-			t.Cleanup(func() { require.NoError(t, logSQL.Close()) })
 			previousDB, previousLogDB := model.DB, model.LOG_DB
 			previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 			previousRedis := common.RedisEnabled
@@ -85,7 +63,7 @@ func TestDeleteRedemptionBatch(t *testing.T) {
 				common.SetDatabaseTypes(previousMain, previousLog)
 				common.RedisEnabled = previousRedis
 			})
-			for _, table := range []any{&model.User{}, &model.Redemption{}} {
+			for _, table := range []any{&model.User{}, &model.Redemption{}, &model.Option{}} {
 				require.False(t, db.Migrator().HasTable(table), "use an empty test database")
 				require.NoError(t, db.AutoMigrate(table))
 				t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(table)) })
@@ -93,6 +71,7 @@ func TestDeleteRedemptionBatch(t *testing.T) {
 			require.False(t, logDB.Migrator().HasTable(&model.AuditLog{}), "use an empty test log database")
 			require.NoError(t, logDB.AutoMigrate(&model.AuditLog{}))
 			t.Cleanup(func() { require.NoError(t, logDB.Migrator().DropTable(&model.AuditLog{})) })
+			require.NoError(t, model.EnsureLegacyAccessTokenRetireAt(time.Now().Unix()))
 			token := "redemption-audit-test-token"
 			admin := model.User{Username: "redemption-audit-admin", Password: "unused", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, Group: "default", AccessToken: &token}
 			require.NoError(t, db.Create(&admin).Error)

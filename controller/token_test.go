@@ -24,8 +24,6 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -123,48 +121,27 @@ func setupTokenControllerTestDB(t *testing.T) *gorm.DB {
 func openTokenControllerExternalDB(t *testing.T, dialect string, dsn string) (*gorm.DB, *bool) {
 	t.Helper()
 
+	require.Contains(t, []string{"mysql", "postgres"}, dialect)
+	db, _ := newAuditTestDatabase(t, dialect, dsn)
+	require.False(t, db.Migrator().HasTable("tokens"), "use an empty test database")
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousRedis, previousMode := common.RedisEnabled, gin.Mode()
 	gin.SetMode(gin.TestMode)
 	common.RedisEnabled = false
-
-	var (
-		db     *gorm.DB
-		dbType common.DatabaseType
-		err    error
-	)
-	switch dialect {
-	case "mysql":
-		dbType = common.DatabaseTypeMySQL
-		db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})
-	case "postgres":
-		dbType = common.DatabaseTypePostgreSQL
-		db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{})
-	default:
-		t.Fatalf("unsupported dialect %q", dialect)
-	}
+	dbType := common.DatabaseType(dialect)
 	common.SetDatabaseTypes(dbType, dbType)
-	if err != nil {
-		t.Fatalf("failed to open %s db: %v", dialect, err)
-	}
-
-	model.DB = db
-	model.LOG_DB = db
-
-	if db.Migrator().HasTable("tokens") {
-		t.Skipf("refusing to run %s migration compatibility test against external database because tokens table already exists", dialect)
-	}
-
+	model.DB, model.LOG_DB = db, db
 	managedTokensTable := new(bool)
-
 	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.RedisEnabled = previousRedis
+		gin.SetMode(previousMode)
 		if *managedTokensTable && db.Migrator().HasTable("tokens") {
-			_ = db.Migrator().DropTable("tokens")
-		}
-		sqlDB, err := db.DB()
-		if err == nil {
-			_ = sqlDB.Close()
+			assert.NoError(t, db.Migrator().DropTable("tokens"))
 		}
 	})
-
 	return db, managedTokensTable
 }
 
